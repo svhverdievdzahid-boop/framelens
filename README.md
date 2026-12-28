@@ -1,25 +1,40 @@
 # FrameLens
 
-Веб-приложение для покадровой проверки стабильности объектов в сгенерированном видео. Обработка, экспорт и история работают в браузере. Для запуска нужен Node.js 18 или новее.
+FrameLens is a browser-based tool for measuring how consistently a selected object appears across an AI-generated video. It tracks the object, flags changes in shape, proportions, and color, and links each finding to the timeline for review. All uploaded video processing and report storage happen in the browser.
+
+[Документация на русском](README.ru.md)
+
+![FrameLens running its built-in demo, with a car selected in the video and the stability score, frame timeline, and anomalies visible](docs/dashboard.png)
+
+## Try it locally
+
+Start the app with Node.js 18 or later. No runtime packages are required.
 
 ```sh
 npm start
 ```
 
-Откройте `http://localhost:3000`. Синтаксис исходников можно проверить командой `npm run check`.
+Open [localhost:3000](http://localhost:3000). The built-in video uses AI-generated artwork and illustrative results to demonstrate the interface. Select the object again and run the analysis to generate measured results.
 
-1. Загрузите видео и укажите модель, если ролик понадобится для сравнения.
-2. Остановите видео на кадре, где объект хорошо виден. Нажмите «Выбрать объект» и выделите его прямоугольником.
-3. Задайте частоту анализа. Приложение проверит форму, пропорции, цвет и качество трекинга. Список аномалий и шкала кадров позволяют перейти к подозрительному моменту.
-4. Откройте «Отчёт» для скачивания HTML или покадровых данных в CSV. Сохранённые анализы доступны в «Истории». В разделе «Сравнение моделей» можно выбрать два ролика и сопоставить их оценки и частоту аномалий.
+1. Upload a video, optionally entering the generating model.
+2. Pause on a clear frame and draw a box around the subject.
+3. Run the analysis and select a timeline marker or anomaly to inspect the corresponding moment.
+4. Download the HTML report or frame-level CSV. Use **Compare models** to view two saved analyses side by side.
 
-Трекинг опирается на визуальное сходство выделенной области с опорным кадром и соседними кадрами. Форма оценивается по профилю краёв, пропорции по соотношению сторон рамки, цвет по яркости и цветности. Выборка ограничена 900 кадрами плюс опорный. Кодеки должны поддерживаться браузером. MP4 с H.264 и WebM обычно подходят. Смена света, ракурса и монтажные склейки могут влиять на измерения.
+The interface is in Russian. **Анализ видео** opens the analysis, **Сравнение моделей** opens the comparison, and **История** opens previously analyzed clips. Videos and results are retained in this browser’s IndexedDB.
 
-Ролики и результаты сохраняются в IndexedDB текущего браузера после завершения анализа. Встроенный демонстрационный ролик создан из сгенерированного изображения и содержит иллюстративные оценки. Его можно просмотреть или проанализировать заново, выделив объект.
+## How it works
 
-## Проверки
+- A video element decodes the source. The analyzer samples frames around a reference frame and reads pixels through Canvas.
+- The tracker matches the luminance template at multiple scales using normalized cross-correlation. The search expands across the frame when it loses the subject, so it can recover after an occlusion or a jump in position.
+- Anomaly checks use edge profiles for shape, the tracked region’s aspect ratio for proportions, and luminance and chroma for color. Shape, proportions, color, and tracking contribute 32%, 23%, 20%, and 25% to the stability calculation. Losing track of the object discounts the result in proportion to the affected part of the clip.
+- The comparison view includes stability, per-metric scores, and anomalies per ten seconds. The model name comes from the uploader. To compare generators, use comparable scenes and a consistent sampling rate.
 
-Приложение запускается без npm-зависимостей. Для автоматических проверок понадобятся Node.js 20 или новее, FFmpeg 6 или новее с кодеками libx264, libvpx и AAC, а также Chromium или Firefox.
+FrameLens evaluates the selected object’s visual consistency. Lighting changes, perspective shifts, occlusions, and cuts can affect its measurements. Sampling is capped at 900 frames plus a reference frame, so a brief change can fall between samples. The browser must support the input codec. MP4 with H.264 and WebM are good starting formats.
+
+## Reproduce the checks
+
+Use Node.js 20 or later and FFmpeg 6 or later with H.264, VP8/VP9, and AAC support.
 
 ```sh
 npm ci
@@ -28,8 +43,6 @@ npm run check
 npm test
 ```
 
-Для Firefox выполните `npx playwright install firefox` и `TEST_BROWSER=firefox npm test`. Чтобы использовать установленный Chromium, задайте `CHROMIUM_PATH`, например `CHROMIUM_PATH=/usr/bin/chromium npm test`.
+The suite generates 26 test files, including MP4, WebM, and MOV, portrait and rotated footage, 1080p and 4K, variable-frame-rate footage, and invalid inputs. It checks anomaly detection against controlled changes and exercises upload, cancellation, reporting, history, and comparison in Chromium and Firefox. Chromium also tests the mobile touch workflow.
 
-Тесты создают короткие контрольные ролики в рабочей директории и удаляют их после прогона. Проверяются MP4, WebM и MOV, портретная ориентация и метаданные поворота, 1080p и 4K, низкая и переменная частота кадров, 116-секундный ролик, изменения формы, пропорций и цвета, перекрытия, повторный поиск объекта и монтажная склейка. Браузерные сценарии также проверяют отказ при повреждённом файле, отмену и повтор загрузки, сохранение и повторное открытие ролика, сравнение, HTML-отчёт и CSV. В Chromium дополнительно проверяется выделение объекта и запуск анализа касанием в мобильном режиме.
-
-Оценка качества здесь относится к стабильности выбранного объекта. Индекс снижается, когда трекер теряет объект на значительной части ролика. Выборка измеряется в точках времени и при низкой частоте исходного видео может несколько раз попасть в один исходный кадр. Момент короче интервала выборки может быть пропущен.
+To use a system Chromium, set `CHROMIUM_PATH` to its executable. For the Firefox suite, run `npx playwright install firefox` followed by `TEST_BROWSER=firefox npm test`.
