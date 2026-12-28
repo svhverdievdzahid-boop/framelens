@@ -1,38 +1,32 @@
 # FrameLens
 
-FrameLens is a browser-based tool for measuring how consistently a selected object appears across an AI-generated video. It tracks the object, flags changes in shape, proportions, and color, and links each finding to the timeline for review. All uploaded video processing and report storage happen in the browser.
+If a car in a generated video changes shape halfway through a shot, FrameLens helps you find the frames where it happened. Draw a box around the car, run the analysis, and click a flag on the timeline to inspect the change. The same workflow works for any object with enough visible detail to track.
+
+FrameLens runs in the browser. You can download an HTML report or the frame-by-frame measurements as a CSV. Videos and saved analyses stay in your browser’s IndexedDB.
 
 [Документация на русском](README.ru.md)
 
-![FrameLens running its built-in demo, with a car selected in the video and the stability score, frame timeline, and anomalies visible](docs/dashboard.png)
+![A car selected in FrameLens, with flagged moments on the timeline and a stability score beside the video](docs/dashboard.png)
 
-## Try it locally
+## Run it
 
-Start the app with Node.js 18 or later. No runtime packages are required.
+Open a terminal in the project folder with Node.js 18 or later and run `npm start`. The app uses no runtime dependencies. Open [localhost:3000](http://localhost:3000).
 
-```sh
-npm start
-```
+The app opens with a demo made from AI-generated artwork. The demo scores are illustrative. To produce measured results, select the car and run the analysis.
 
-Open [localhost:3000](http://localhost:3000). The built-in video uses AI-generated artwork and illustrative results to demonstrate the interface. Select the object again and run the analysis to generate measured results.
+- **Анализ видео** is the analysis view. Upload a clip, pause on a clear frame, and draw a box around the object.
+- **История** contains saved analyses for this browser.
+- **Сравнение моделей** compares two saved analyses, including the stability scores and anomalies per ten seconds. Enter the model names when uploading the clips. Comparable scenes and sampling rates make the results easier to interpret.
 
-1. Upload a video, optionally entering the generating model.
-2. Pause on a clear frame and draw a box around the subject.
-3. Run the analysis and select a timeline marker or anomaly to inspect the corresponding moment.
-4. Download the HTML report or frame-level CSV. Use **Compare models** to view two saved analyses side by side.
+## What gets measured
 
-The interface is in Russian. **Анализ видео** opens the analysis, **Сравнение моделей** opens the comparison, and **История** opens previously analyzed clips. Videos and results are retained in this browser’s IndexedDB.
+The browser decodes the video and the analyzer samples up to 900 frames plus the reference frame. It tracks the box by matching its brightness pattern at several scales with normalized cross-correlation. If a match is lost, it searches a wider area to try to find the object again.
 
-## How it works
+The analyzer measures edges for shape, box aspect ratio for proportions, and brightness and chroma for color. Shape, proportions, color, and tracking account for 32%, 23%, 20%, and 25% of the stability calculation. The overall score drops when the tracker loses the object.
 
-- A video element decodes the source. The analyzer samples frames around a reference frame and reads pixels through Canvas.
-- The tracker matches the luminance template at multiple scales using normalized cross-correlation. The search expands across the frame when it loses the subject, so it can recover after an occlusion or a jump in position.
-- Anomaly checks use edge profiles for shape, the tracked region’s aspect ratio for proportions, and luminance and chroma for color. Shape, proportions, color, and tracking contribute 32%, 23%, 20%, and 25% to the stability calculation. Losing track of the object discounts the result in proportion to the affected part of the clip.
-- The comparison view includes stability, per-metric scores, and anomalies per ten seconds. The model name comes from the uploader. To compare generators, use comparable scenes and a consistent sampling rate.
+A lighting change, a new camera angle, or a cut can also produce a flag. Brief changes can fall between sampled frames. Use the timeline to judge what caused each flag. The browser must support the video’s codec. H.264 MP4 and WebM are good starting points.
 
-FrameLens evaluates the selected object’s visual consistency. Lighting changes, perspective shifts, occlusions, and cuts can affect its measurements. Sampling is capped at 900 frames plus a reference frame, so a brief change can fall between samples. The browser must support the input codec. MP4 with H.264 and WebM are good starting formats.
-
-## Reproduce the checks
+## Run the tests
 
 Use Node.js 20 or later and FFmpeg 6 or later with H.264, VP8/VP9, and AAC support.
 
@@ -43,6 +37,6 @@ npm run check
 npm test
 ```
 
-The suite generates 26 test files, including MP4, WebM, and MOV, portrait and rotated footage, 1080p and 4K, variable-frame-rate footage, and invalid inputs. It checks anomaly detection against controlled changes and exercises upload, cancellation, reporting, history, and comparison in Chromium and Firefox. Chromium also tests the mobile touch workflow.
+The suite generates 26 test files. Some contain known changes in color, shape, or aspect ratio. Others exercise rotated and 4K footage, variable frame rates, missing WebM duration metadata, and invalid input. The browser tests also cover upload, cancellation, report exports, history, and comparison. Chromium includes a mobile touch test.
 
-To use a system Chromium, set `CHROMIUM_PATH` to its executable. For the Firefox suite, run `npx playwright install firefox` followed by `TEST_BROWSER=firefox npm test`.
+To use an installed Chromium, point `CHROMIUM_PATH` at its executable. To test Firefox, run `npx playwright install firefox` and then `TEST_BROWSER=firefox npm test`.
