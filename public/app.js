@@ -1,4 +1,4 @@
-import { analyzeVideo, loadVideo, metrics } from './analyzer.js';
+import { analyzeVideo, loadVideo, metrics, subjectDimensions } from './analyzer.js';
 
 const paths = {
   aperture: '<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/><circle cx="12" cy="12" r="4"/><path d="M12 8v8m-4-4h8"/>',
@@ -49,7 +49,7 @@ const demoEvents = [
   { key: 'color', time: 6.33, start: 6.04, end: 6.63, value: .13, severity: 'medium' },
 ];
 const demo = {
-  id: 'demo', name: 'desert_run_v03.mp4', model: 'FrameLens Demo', object: 'Автомобиль', url: '/media/desert-run.mp4',
+  id: 'demo', name: 'desert_run_v03.mp4', model: 'FrameLens Demo', object: 'Автомобиль', url: './media/desert-run.mp4',
   width: 1280, height: 720, duration: 8, time: 2.67, region: clipRegion, anchor: 2.67, sampleRate: 24,
   result: {
     duration: 8, fps: 24, anchor: 2.67, score: 86,
@@ -70,6 +70,7 @@ const app = $('#app');
 const dialog = $('#dialog');
 let toastTimer;
 let dbPromise;
+let uploadOperation;
 
 function database() {
   if (!dbPromise) dbPromise = new Promise((resolve, reject) => {
@@ -77,6 +78,10 @@ function database() {
     request.onupgradeneeded = () => request.result.createObjectStore('clips', { keyPath: 'id' });
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error('Хранилище занято в другой вкладке.'));
+  }).catch(error => {
+    dbPromise = undefined;
+    throw error;
   });
   return dbPromise;
 }
@@ -169,7 +174,7 @@ function analysisPage() {
           ${button('target', state.selecting ? 'Отменить выбор' : 'Выбрать объект', 'select-object', state.selecting ? 'secondary selecting' : 'secondary')}
         </div>
         <div class="screen ${state.selecting ? 'is-selecting' : ''}" id="screen" style="--ratio:${clip.width}/${clip.height}">
-          <video id="player" src="${esc(clip.url)}" ${clip.id === 'demo' ? 'poster="/media/desert-run.jpg"' : ''} preload="metadata" playsinline ${state.muted ? 'muted' : ''} aria-label="${esc(clip.name)}"></video>
+          <video id="player" src="${esc(clip.url)}" ${clip.id === 'demo' ? 'poster="./media/desert-run.jpg"' : ''} preload="metadata" playsinline ${state.muted ? 'muted' : ''} aria-label="${esc(clip.name)}"></video>
           <div id="frame-overlay" class="frame-overlay">
             <div id="tracking-box" class="tracking-box" hidden><span class="tracker-label"><i></i><span id="object-label">${esc(clip.object || 'Объект 1')}</span></span><i class="corner nw"></i><i class="corner ne"></i><i class="corner sw"></i><i class="corner se"></i></div>
             <div id="draw-box" class="draw-box" hidden></div>
@@ -343,9 +348,9 @@ function videoRect() {
   return { x: (parent.width - w) / 2, y: (parent.height - h) / 2, w, h, parent };
 }
 
-function nearestFrame(time) {
+function nearestFrameIndex(time) {
   const frames = state.clip.result?.frames;
-  if (!frames?.length) return undefined;
+  if (!frames?.length) return -1;
   let low = 0;
   let high = frames.length - 1;
   while (high - low > 1) {
@@ -353,7 +358,7 @@ function nearestFrame(time) {
     if (frames[middle].time < time) low = middle;
     else high = middle;
   }
-  return time - frames[low].time < frames[high].time - time ? frames[low] : frames[high];
+  return time - frames[low].time < frames[high].time - time ? low : high;
 }
 
 function positionBox(element, region) {
@@ -373,7 +378,7 @@ function updateFrame() {
   const cursor = $('#graph-cursor');
   if (cursor) cursor.setAttribute('d', `M${48 + ratio * 650} 22V132`);
   const box = $('#tracking-box');
-  const frame = nearestFrame(clip.time);
+  const frame = clip.result?.frames[nearestFrameIndex(clip.time)];
   const region = frame?.region || clip.region;
   box.hidden = !region || !state.overlay || state.selecting || Boolean(state.progress);
   if (!box.hidden) {
@@ -399,7 +404,7 @@ function connectPlayer() {
   });
   for (const event of ['timeupdate', 'seeked', 'ended']) {
     player.addEventListener(event, () => {
-      if (!player.isConnected) return;
+      if (!player.isConnected || player.seeking) return;
       clip.time = player.currentTime;
       updateFrame();
     });
@@ -424,7 +429,8 @@ function connectPlayer() {
   screen.addEventListener('pointerdown', selectStart);
   screen.addEventListener('pointermove', selectMove);
   screen.addEventListener('pointerup', selectEnd);
-  screen.addEventListener('pointercancel', () => {
+  screen.addEventListener('lostpointercapture', event => {
+    if (state.drag?.id !== event.pointerId) return;
     state.drag = null;
     $('#draw-box').hidden = true;
   });
@@ -440,6 +446,17 @@ function jump(value, pause = false) {
     player.currentTime = clip.time;
   }
   updateFrame();
+}
+
+function stepFrame(direction) {
+  if (state.progress) return;
+  const { time, sampleRate, result } = state.clip;
+  if (!result) { jump(time + direction / sampleRate, true); return; }
+  const current = nearestFrameIndex(time);
+  const sample = result.frames[current];
+  const ahead = direction * (sample.time - time) > .001;
+  const index = Math.min(result.frames.length - 1, Math.max(0, current + (ahead ? 0 : direction)));
+  jump(result.frames[index].time, true);
 }
 
 function eventJump(index) {
@@ -472,11 +489,16 @@ function point(event) {
 }
 
 function selectStart(event) {
-  if (!state.selecting || event.button !== 0 || state.progress) return;
+  if (!state.selecting || state.drag || event.button !== 0 || state.progress) return;
+  const player = $('#player');
+  if (player.readyState < 2 || player.seeking) {
+    toast('Подождите, пока кадр загрузится.');
+    return;
+  }
   const start = point(event);
   if (!start.inside) return;
   event.preventDefault();
-  state.drag = start;
+  state.drag = { ...start, id: event.pointerId };
   event.currentTarget.setPointerCapture(event.pointerId);
   $('#player').pause();
 }
@@ -488,19 +510,21 @@ function selection(event) {
 }
 
 function selectMove(event) {
-  if (!state.drag) return;
+  if (state.drag?.id !== event.pointerId) return;
   const box = $('#draw-box');
   box.hidden = false;
   positionBox(box, selection(event));
 }
 
 function selectEnd(event) {
-  if (!state.drag) return;
+  if (state.drag?.id !== event.pointerId) return;
   const region = selection(event);
   state.drag = null;
-  if (region.w < .035 || region.h < .035) {
+  try {
+    subjectDimensions(state.clip.width, state.clip.height, region);
+  } catch (error) {
     $('#draw-box').hidden = true;
-    toast('Выделите область побольше.');
+    toast(error.message);
     return;
   }
   state.selectionFrom = state.clip.time;
@@ -527,24 +551,32 @@ function uploadDialog(file) {
 
 function setFile(file) {
   if (!file) return;
+  uploadOperation?.abort();
+  const error = $('#upload-error');
+  const submit = $('#upload-submit');
+  submit.querySelector('span').textContent = 'Открыть видео';
   const validType = file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogv|mkv|avi)$/i.test(file.name);
-  if (!validType) {
-    const error = $('#upload-error');
+  if (!validType || file.size === 0) {
+    state.pending = null;
+    $('#file-name').textContent = 'Выбрать видеофайл';
+    $('#file-hint').textContent = 'Перетащите сюда MP4, WebM или MOV';
+    submit.disabled = true;
     error.hidden = false;
-    error.textContent = 'Выберите видеофайл, например MP4 или WebM.';
+    error.textContent = validType ? 'Видеофайл пуст.' : 'Выберите видеофайл, например MP4 или WebM.';
     return;
   }
   state.pending = file;
   $('#file-name').textContent = file.name;
   $('#file-hint').textContent = fmt(file.size / (1024 * 1024)) + ' МБ · нажмите, чтобы заменить';
-  $('#upload-error').hidden = true;
-  $('#upload-submit').disabled = false;
+  error.hidden = true;
+  submit.disabled = false;
 }
 
 async function upload(form) {
   const file = state.pending;
-  if (!file || state.loading) return;
-  state.loading = true;
+  if (!file || (uploadOperation && !uploadOperation.signal.aborted)) return;
+  const controller = new AbortController();
+  uploadOperation = controller;
   const model = new FormData(form).get('model').trim();
   const url = URL.createObjectURL(file);
   const video = document.createElement('video');
@@ -553,20 +585,24 @@ async function upload(form) {
   const submit = $('#upload-submit');
   submit.disabled = true;
   submit.querySelector('span').textContent = 'Читаем видео…';
+  $('#upload-error').hidden = true;
+  let opened = false;
   try {
-    await loadVideo(video, url);
-    if (!form.isConnected || !dialog.open) { URL.revokeObjectURL(url); return; }
+    await loadVideo(video, url, controller.signal);
+    if (!form.isConnected || !dialog.open || controller.signal.aborted) return;
+    const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
     dialog.close();
-    showClip({ id: crypto.randomUUID(), name: file.name, model, object: '', file, url, width: video.videoWidth, height: video.videoHeight, duration: video.duration, time: 0, sampleRate: 8 }, true);
+    showClip({ id, name: file.name, model, object: '', file, url, width: video.videoWidth, height: video.videoHeight, duration: video.duration, time: 0, sampleRate: 8 }, true);
+    opened = true;
   } catch (error) {
-    URL.revokeObjectURL(url);
-    if (!form.isConnected || !dialog.open) return;
+    if (!form.isConnected || !dialog.open || controller.signal.aborted) return;
     $('#upload-error').textContent = error.message;
     $('#upload-error').hidden = false;
     submit.disabled = false;
     submit.querySelector('span').textContent = 'Открыть видео';
   } finally {
-    state.loading = false;
+    if (uploadOperation === controller) uploadOperation = undefined;
+    if (!opened) URL.revokeObjectURL(url);
     video.removeAttribute('src');
     video.load();
   }
@@ -581,7 +617,17 @@ function selectDialog(region) {
     <p class="field-note">Длинные ролики анализируются по выборке до 900 кадров плюс опорный кадр.</p>
     <div class="dialog-actions">${button('close', 'Отмена', 'close-dialog', 'secondary')}<button class="btn primary" type="submit">${icon('play', 16)}<span>Запустить анализ</span></button></div>
   </form>`, 'Настроить анализ', 'target');
-  $('#select-form').addEventListener('submit', event => {
+  const form = $('#select-form');
+  const submit = form.querySelector('button[type="submit"]');
+  // Some touch browsers suppress the synthesized click after a drag opens a modal.
+  submit.addEventListener('touchend', event => {
+    if (!event.cancelable || event.touches.length || event.changedTouches.length !== 1) return;
+    const touch = event.changedTouches[0];
+    if (!submit.contains(document.elementFromPoint(touch.clientX, touch.clientY))) return;
+    event.preventDefault();
+    form.requestSubmit(submit);
+  }, { passive: false });
+  form.addEventListener('submit', event => {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const anchor = state.selectionFrom;
@@ -607,7 +653,11 @@ async function runAnalysis(region, anchor, object, sampleRate) {
       },
     });
     controller.signal.throwIfAborted();
-    const updated = { ...clip, region, anchor, object, sampleRate, result, time: anchor, savedAt: Date.now() };
+    const cancel = $('.progress-card [data-action="cancel-analysis"]');
+    if (cancel) cancel.disabled = true;
+    const status = $('#progress-text');
+    if (status) status.textContent = 'Сохраняем отчёт…';
+    const updated = { ...clip, region, anchor: result.anchor, object, sampleRate, result, time: result.anchor, savedAt: Date.now() };
     if (clip.id === 'demo') {
       updated.id = 'demo-custom';
       updated.model = 'FrameLens Demo';
@@ -690,7 +740,7 @@ function exportHtml() {
   ${clip.id === 'demo' ? '<p>Демонстрационные оценки и события иллюстративны.</p>' : ''}
   <h2>Индекс стабильности — ${result.score} / 100</h2><ul>${metrics.map(metric => `<li>${metric.label}: ${result.scores[metric.key]}%</li>`).join('')}</ul>
   <h2>Аномалии — ${result.events.length}</h2>${events ? `<table><thead><tr><th>Пик</th><th>Интервал</th><th>Тип</th><th>Степень</th><th>Отклонение</th></tr></thead><tbody>${events}</tbody></table>` : '<p>Подозрительные изменения не обнаружены.</p>'}
-  <h2>Метод</h2><p>Трекинг по визуальному сходству выбранной области. Метрики оценивают края, соотношение сторон рамки и средний цвет. Индекс взвешивает форму (32%), пропорции (23%), цвет (20%) и долю кадров с устойчивым трекингом (25%). Ракурс, освещение, перекрытия и монтажные склейки могут влиять на результат.</p></html>`, 'text/html;charset=utf-8', 'html');
+  <h2>Метод</h2><p>Трекинг по визуальному сходству выбранной области. Метрики оценивают края, соотношение сторон рамки и средний цвет. Индекс взвешивает форму (32%), пропорции (23%), цвет (20%) и трекинг (25%). Форма, пропорции и цвет оцениваются по кадрам с надёжным трекингом. Потеря объекта снижает общий индекс. Ракурс, освещение, перекрытия и монтажные склейки могут влиять на результат.</p></html>`, 'text/html;charset=utf-8', 'html');
 }
 
 function helpDialog() {
@@ -699,12 +749,12 @@ function helpDialog() {
     <li><strong>Выберите объект.</strong> Остановитесь на кадре, где объект хорошо виден, и обведите его прямоугольником.</li>
     <li><strong>Запустите анализ.</strong> Плеер покажет положение объекта. Нажмите на событие, чтобы увидеть кадр с изменением.</li>
     <li><strong>Откройте отчёт или сравнение.</strong> Для сравнения выберите два сохранённых анализа.</li>
-  </ol><p>Индекс учитывает форму (32%), пропорции (23%), цвет (20%) и трекинг (25%). Изменения ракурса и света также могут вызвать срабатывания.</p></div><div class="dialog-actions">${button('check', 'Понятно', 'close-dialog', 'primary')}</div>`, 'Как это работает', 'help');
+  </ol><p>Индекс учитывает форму, пропорции, цвет и долю кадров с надёжным трекингом. Изменения ракурса и света также могут вызвать срабатывания.</p></div><div class="dialog-actions">${button('check', 'Понятно', 'close-dialog', 'primary')}</div>`, 'Как это работает', 'help');
 }
 
 const actions = {
   upload: () => state.progress ? toast('Дождитесь завершения анализа или отмените его.') : uploadDialog(),
-  'close-dialog': () => dialog.close(),
+  'close-dialog': () => { uploadOperation?.abort(); dialog.close(); },
   help: helpDialog,
   report: reportDialog,
   csv: exportCsv,
@@ -734,8 +784,8 @@ const actions = {
     if (player.paused) player.play().catch(() => toast('Не удалось воспроизвести видео.'));
     else player.pause();
   },
-  previous: () => { if (!state.progress) jump(state.clip.time - 1 / (state.clip.result?.fps || state.clip.sampleRate), true); },
-  next: () => { if (!state.progress) jump(state.clip.time + 1 / (state.clip.result?.fps || state.clip.sampleRate), true); },
+  previous: () => stepFrame(-1),
+  next: () => stepFrame(1),
   mute: node => {
     const player = $('#player');
     state.muted = !state.muted;
@@ -815,7 +865,9 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && state.selecting) chooseRegion();
 });
 
+dialog.addEventListener('cancel', () => uploadOperation?.abort());
 dialog.addEventListener('close', () => {
+  if (dialog.open) return;
   const drawBox = $('#draw-box');
   if (drawBox) drawBox.hidden = true;
 });

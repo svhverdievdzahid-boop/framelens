@@ -10,6 +10,36 @@ const offsets = Array.from({ length: grid }, (_, i) => (i + .5) / grid);
 const adjustments = [[1, 1], [.92, .92], [1.08, 1.08], [.91, 1], [1.09, 1], [1, .91], [1, 1.09]];
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const percent = n => Math.round(100 * clamp(n, 0, 1));
+const trackingLost = .48;
+const minimumSubjectPixels = 12;
+
+export function sampleTimes(duration, fps, anchor) {
+  if (![duration, fps, anchor].every(Number.isFinite) || duration <= 0 || fps <= 0) {
+    throw new RangeError('Некорректная длительность или частота анализа.');
+  }
+  const step = Math.max(1 / fps, duration / 900);
+  const count = Math.min(900, Math.ceil(duration / step));
+  const times = Array.from({ length: count }, (_, index) => index * step)
+    .filter(time => time < duration && Math.abs(time - anchor) >= step * .45);
+  return { times, step };
+}
+
+export function subjectDimensions(width, height, region) {
+  const values = [region?.x, region?.y, region?.w, region?.h];
+  if (!values.every(Number.isFinite) || region.x < 0 || region.y < 0 || region.w <= 0 || region.h <= 0 ||
+      region.x + region.w > 1.000001 || region.y + region.h > 1.000001) {
+    throw new RangeError('Выберите область внутри кадра.');
+  }
+  const scale = Math.min(1, 960 / Math.max(width, height), Math.max(
+    320 / Math.max(width, height),
+    18 / Math.min(width * region.w, height * region.h),
+  ));
+  const size = { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+  if (region.w * size.width < minimumSubjectPixels || region.h * size.height < minimumSubjectPixels) {
+    throw new RangeError('Выделите область побольше, чтобы в ней были различимы детали объекта.');
+  }
+  return size;
+}
 
 function videoEvent(video, event, signal) {
   return new Promise((resolve, reject) => {
@@ -34,6 +64,13 @@ export async function loadVideo(video, url, signal) {
   const ready = videoEvent(video, 'loadeddata', signal);
   video.src = url;
   await ready;
+  if (video.videoWidth && video.duration === Infinity) {
+    // Some valid WebM recordings only reveal their duration after a seek to EOF.
+    const atEnd = videoEvent(video, 'seeked', signal);
+    video.currentTime = 1e10;
+    await atEnd;
+    if (Number.isFinite(video.duration)) await seek(video, 0, signal);
+  }
   if (!Number.isFinite(video.duration) || video.duration <= 0 || !video.videoWidth) {
     throw new Error('У файла нет доступных видеокадров.');
   }
@@ -120,7 +157,8 @@ function colorDistance(a, b) {
   return (.55 * Math.abs(la - lb) + Math.hypot(...chroma)) / 255;
 }
 
-function match(frame, last, earlier, reference, previous, weak) {
+function match(frame, last, earlier, reference, previous, misses) {
+  const weak = misses > 0;
   const values = new Float32Array(area);
   const dx = clamp(last.x - earlier.x, -last.w * .14, last.w * .14);
   const dy = clamp(last.y - earlier.y, -last.h * .14, last.h * .14);
@@ -129,7 +167,7 @@ function match(frame, last, earlier, reference, previous, weak) {
   const radiusX = clamp(last.w * (weak ? .55 : .26), 9, frame.width * .28);
   const radiusY = clamp(last.h * (weak ? .55 : .26), 9, frame.height * .28);
   let best;
-  function test(cx, cy, w, h) {
+  function test(cx, cy, w, h, reacquiring = false) {
     const x = clamp(cx - w / 2, 0, frame.width - w);
     const y = clamp(cy - h / 2, 0, frame.height - h);
     const rect = { x, y, w, h };
@@ -139,7 +177,7 @@ function match(frame, last, earlier, reference, previous, weak) {
     const confidence = .76 * base + .24 * recent;
     const distance = Math.hypot((cx - centerX) / radiusX, (cy - centerY) / radiusY);
     const scaleChange = Math.abs(Math.log(w / last.w)) + Math.abs(Math.log(h / last.h));
-    const rank = confidence - .018 * distance - .15 * scaleChange;
+    const rank = reacquiring ? confidence : confidence - .018 * distance - .15 * scaleChange;
     if (!best || rank > best.rank) best = { rect, score: confidence, rank };
   }
   let winner;
@@ -166,7 +204,30 @@ function match(frame, last, earlier, reference, previous, weak) {
     }
     if (!winner || best.rank > winner.rank) winner = best;
   }
-  return winner;
+  if (winner.score >= 1 - trackingLost || misses === 0 || (misses - 1) % 4 !== 0) return winner;
+
+  // Search the full frame periodically after losing the subject. Require a stronger
+  // match here because motion no longer gives a reliable cue for its position.
+  const { w, h } = last;
+  const strideX = Math.max(frame.width / 23, w * .12);
+  const strideY = Math.max(frame.height / 23, h * .12);
+  const columns = Math.max(1, Math.ceil((frame.width - w) / strideX));
+  const rows = Math.max(1, Math.ceil((frame.height - h) / strideY));
+  best = undefined;
+  for (let row = 0; row <= rows; row++) {
+    for (let col = 0; col <= columns; col++) {
+      test(w / 2 + col * (frame.width - w) / columns, h / 2 + row * (frame.height - h) / rows, w, h, true);
+    }
+  }
+  for (const divisor of [3, 8]) {
+    const { rect } = best;
+    for (let row = -2; row <= 2; row++) {
+      for (let col = -2; col <= 2; col++) {
+        test(rect.x + w / 2 + col * strideX / divisor, rect.y + h / 2 + row * strideY / divisor, w, h, true);
+      }
+    }
+  }
+  return best.score >= .8 ? best : winner;
 }
 
 function findEvents(frames, step) {
@@ -174,11 +235,8 @@ function findEvents(frames, step) {
   for (const metric of metrics) {
     let active;
     for (const frame of frames) {
-      if (frame[metric.key] < metric.threshold || (metric.key !== 'tracking' && frame.tracking >= .48)) {
-        if (active && frame.time - active.end > step * 1.9) active = undefined;
-        continue;
-      }
-      if (!active) {
+      if (frame[metric.key] < metric.threshold || (metric.key !== 'tracking' && frame.tracking >= trackingLost)) continue;
+      if (!active || frame.time - active.end > step * 2.05) {
         active = { key: metric.key, time: frame.time, start: frame.time, end: frame.time, value: frame[metric.key] };
         events.push(active);
       }
@@ -201,16 +259,19 @@ export async function analyzeVideo({ url, region, anchorTime, fps = 8, signal, o
   video.preload = 'auto';
   try {
     await loadVideo(video, url, signal);
+    const { width, height } = subjectDimensions(video.videoWidth, video.videoHeight, region);
     const canvas = document.createElement('canvas');
-    const scale = Math.min(1, 320 / Math.max(video.videoWidth, video.videoHeight));
-    canvas.width = Math.round(video.videoWidth * scale);
-    canvas.height = Math.round(video.videoHeight * scale);
+    canvas.width = width;
+    canvas.height = height;
     const context = canvas.getContext('2d', { willReadFrequently: true });
-    const frame = { width: canvas.width, height: canvas.height, luma: new Float32Array(canvas.width * canvas.height) };
-    const rect = { x: region.x * frame.width, y: region.y * frame.height, w: region.w * frame.width, h: region.h * frame.height };
-    if (rect.w < 12 || rect.h < 12) throw new Error('Выделите область побольше, чтобы в ней были различимы детали объекта.');
+    const frame = { width, height, luma: new Float32Array(width * height) };
+    const rect = { x: region.x * width, y: region.y * height, w: region.w * width, h: region.h * height };
     await seek(video, anchorTime, signal);
     const anchor = video.currentTime;
+    const { times, step } = sampleTimes(video.duration, fps, anchor);
+    if (!times.length || video.duration <= step) {
+      throw new Error('Видео слишком короткое для сравнения кадров. Выберите более длинный ролик или повысьте частоту анализа.');
+    }
     extract(context, video, frame);
     const reference = new Float32Array(area);
     const color = sample(frame, rect, reference, true);
@@ -218,9 +279,6 @@ export async function analyzeVideo({ url, region, anchorTime, fps = 8, signal, o
     const average = reference.reduce((sum, value) => sum + value, 0) / area;
     const deviation = Math.sqrt(reference.reduce((sum, value) => sum + (value - average) ** 2, 0) / area);
     if (deviation < 4) throw new Error('В выделенной области мало деталей. Выберите контрастный объект или другой кадр.');
-    const samples = Math.min(900, Math.max(1, Math.ceil(video.duration * fps)));
-    const step = video.duration / samples;
-    const times = Array.from({ length: samples }, (_, index) => index * step).filter(time => Math.abs(time - anchor) >= step * .45);
     const ordered = [times.filter(t => t < anchor).reverse(), times.filter(t => t > anchor)];
     const normalized = box => ({ x: box.x / frame.width, y: box.y / frame.height, w: box.w / frame.width, h: box.h / frame.height });
     const frames = [{ time: anchor, region, shape: 0, proportion: 0, color: 0, tracking: 0 }];
@@ -228,43 +286,50 @@ export async function analyzeVideo({ url, region, anchorTime, fps = 8, signal, o
     thumbCanvas.width = 144;
     thumbCanvas.height = 81;
     const thumbContext = thumbCanvas.getContext('2d');
+    const thumbScale = Math.min(thumbCanvas.width / video.videoWidth, thumbCanvas.height / video.videoHeight);
+    const thumbWidth = video.videoWidth * thumbScale;
+    const thumbHeight = video.videoHeight * thumbScale;
     const thumbs = new Map();
     function thumbnail(time) {
       const index = Math.min(9, Math.floor(time / video.duration * 10));
       if (thumbs.has(index)) return;
-      thumbContext.drawImage(video, 0, 0, 144, 81);
+      thumbContext.fillStyle = '#151410';
+      thumbContext.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
+      thumbContext.drawImage(video, (thumbCanvas.width - thumbWidth) / 2, (thumbCanvas.height - thumbHeight) / 2, thumbWidth, thumbHeight);
       thumbs.set(index, { time, url: thumbCanvas.toDataURL('image/jpeg', .76) });
     }
     thumbnail(anchor);
     for (const direction of ordered) {
       let last = rect;
       let earlier = rect;
-      let tracking = 0;
+      let misses = 0;
       const previous = new Float32Array(reference);
       for (const time of direction) {
         await seek(video, time, signal);
         extract(context, video, frame);
-        const result = match(frame, last, earlier, reference, previous, tracking > .38);
+        const result = match(frame, last, earlier, reference, previous, misses);
         const found = result.rect;
         const current = new Float32Array(area);
         const rgb = sample(frame, found, current, true);
-        tracking = 1 - clamp(result.score, 0, 1);
+        const tracking = 1 - clamp(result.score, 0, 1);
         const shape = 1 - clamp(similarity(edges, edgeProfile(current)), 0, 1);
         const proportion = Math.min(1, Math.abs(Math.log((found.w / found.h) / (rect.w / rect.h))));
         frames.push({ time, region: normalized(found), shape, proportion, color: Math.min(1, colorDistance(color, rgb)), tracking });
-        if (tracking < .52) {
-          earlier = last;
+        if (tracking < trackingLost) {
+          earlier = misses ? found : last;
           last = found;
+          misses = 0;
           for (let i = 0; i < area; i++) previous[i] = .68 * previous[i] + .32 * current[i];
         } else {
           earlier = last;
+          misses += 1;
         }
         thumbnail(time);
         onProgress?.(frames.length / (times.length + 1), frames.length, times.length + 1);
       }
     }
     frames.sort((a, b) => a.time - b.time);
-    const detected = frames.filter(f => f.tracking < .48);
+    const detected = frames.filter(f => f.tracking < trackingLost);
     function metricScore(key) {
       if (!detected.length) return 0;
       const sorted = detected.map(frame => frame[key]).sort((a, b) => a - b);
@@ -274,7 +339,8 @@ export async function analyzeVideo({ url, region, anchorTime, fps = 8, signal, o
       return percent(1 - weight * (.55 * total + .45 * p90));
     }
     const scores = { shape: metricScore('shape'), proportion: metricScore('proportion'), color: metricScore('color'), tracking: percent(detected.length / frames.length) };
-    const score = Math.round(.32 * scores.shape + .23 * scores.proportion + .2 * scores.color + .25 * scores.tracking);
+    const coverage = detected.length / frames.length;
+    const score = Math.round(coverage * (.32 * scores.shape + .23 * scores.proportion + .2 * scores.color + 25));
     return { frames, events: findEvents(frames, step), scores, score, thumbs: [...thumbs.values()].sort((a, b) => a.time - b.time), fps: 1 / step, anchor, duration: video.duration };
   } finally {
     video.removeAttribute('src');

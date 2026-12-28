@@ -1,6 +1,6 @@
-@font-face{font-family:Manrope;src:url('/fonts/manrope-latin.woff2') format('woff2');font-weight:400 800;font-display:swap}
-@font-face{font-family:Manrope;src:url('/fonts/manrope-cyrillic.woff2') format('woff2');font-weight:400 800;font-display:swap;unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
-@font-face{font-family:'IBM Plex Mono';src:url('/fonts/plex-mono.woff2') format('woff2');font-weight:400;font-display:swap}
+@font-face{font-family:Manrope;src:url('./fonts/manrope-latin.woff2') format('woff2');font-weight:400 800;font-display:swap}
+@font-face{font-family:Manrope;src:url('./fonts/manrope-cyrillic.woff2') format('woff2');font-weight:400 800;font-display:swap;unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+@font-face{font-family:'IBM Plex Mono';src:url('./fonts/plex-mono.woff2') format('woff2');font-weight:400;font-display:swap}
 :root{color-scheme:dark;--canvas:#131312;--side:#171716;--card:#1b1b19;--raised:#22211f;--line:#2c2b28;--text:#f0ede8;--muted:#a7a39b;--quiet:#838078;--gold:#efbb71;--gold-bright:#ffd295;--green:#89cca7;--red:#ef8c80;--mono:'IBM Plex Mono',ui-monospace,monospace;--sidebar:226px;--round:13px}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
@@ -106,7 +106,7 @@ main{max-width:1620px;margin:0 auto;padding:29px 34px 44px}
 .timeline-body{padding:0 15px 12px}
 .ticks{position:relative;display:flex;justify-content:space-between;color:#a19b8d;font:10px/1 var(--mono);margin:0 1px 8px}
 .timeline-track{height:61px;background:#191611;position:relative;border-radius:6px;border:1px solid #4d402d;isolation:isolate}
-.timeline-track.demo-track{background:#242019 url('/media/desert-strip.jpg') center /100% 100% no-repeat}
+.timeline-track.demo-track{background:#242019 url('./media/desert-strip.jpg') center /100% 100% no-repeat}
 .timeline-track::after{content:'';position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:repeating-linear-gradient(90deg,transparent 0 calc(10% - 1px),#161310ab calc(10% - 1px) 10%),linear-gradient(0deg,#120e0b5e,transparent 50%);z-index:1}
 #scrubber{position:absolute;inset:0;opacity:0;z-index:2;width:100%;height:100%;padding:0;margin:0;cursor:ew-resize;accent-color:var(--gold)}
 .timeline-track:focus-within{outline:2px solid var(--gold);outline-offset:3px}

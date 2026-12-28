@@ -8,7 +8,7 @@ const root = fileURLToPath(new URL('./public', import.meta.url));
 const port = Number(process.env.PORT || 3000);
 const types = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', jpg: 'image/jpeg', mp4: 'video/mp4', woff2: 'font/woff2', ico: 'image/x-icon' };
 
-http.createServer(async (req, res) => {
+const server = http.createServer(async (req, res) => {
   if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405, { Allow: 'GET, HEAD' }).end();
   try {
     const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
@@ -39,4 +39,5 @@ http.createServer(async (req, res) => {
   } catch {
     res.writeHead(404).end();
   }
-}).listen(port, '0.0.0.0', () => console.log('FrameLens listening on port ' + port));
+});
+server.listen(port, '0.0.0.0', () => console.log('FrameLens listening on port ' + server.address().port));
